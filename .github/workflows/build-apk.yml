@@ -3,12 +3,13 @@ name: Build APK
 on:
   push:
     branches: [main, master]
-  workflow_dispatch:   # кнопка "Run workflow" во вкладке Actions
+  workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 40
+
     steps:
       - uses: actions/checkout@v4
 
@@ -17,20 +18,25 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - uses: android-actions/setup-android@v3
-
-      - name: Install SDK platform
-        run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platforms;android-36.1" "build-tools;36.0.0" || sdkmanager "platforms;android-36" "build-tools;36.0.0"
-
-      # В проекте нет gradlew, поэтому ставим Gradle нужной версии (для AGP 9.1.x)
-      - uses: gradle/actions/setup-gradle@v4
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
         with:
-          gradle-version: 9.3.1
+          cmdline-tools-version: 122667472
 
-      # debug.keystore в .gitignore, а build.gradle.kts на него ссылается — создаём
+      - name: Accept licenses and install SDK packages
+        shell: bash
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager --install "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Set Android SDK environment
+        shell: bash
+        run: |
+          echo "ANDROID_HOME=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
+
       - name: Create debug keystore
+        shell: bash
         run: |
           keytool -genkeypair -v -keystore debug.keystore \
             -storepass android -keypass android -alias androiddebugkey \
@@ -38,6 +44,7 @@ jobs:
             -dname "CN=Android Debug,O=Android,C=US"
 
       - name: Build debug APK
+        shell: bash
         run: gradle :app:assembleDebug --no-daemon --stacktrace
 
       - uses: actions/upload-artifact@v4
