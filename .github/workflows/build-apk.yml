@@ -1,0 +1,74 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:   # кнопка "Run workflow" во вкладке Actions
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+
+      # Ищем папку проекта (там, где лежит settings.gradle.kts), даже если она вложена
+      - name: Find project directory
+        id: proj
+        run: |
+          f=$(find . -maxdepth 3 \( -name settings.gradle.kts -o -name settings.gradle \) -not -path './.git/*' | head -n1)
+          if [ -z "$f" ]; then
+            echo "::error title=Проект не найден::В репозитории нет settings.gradle.kts. Загрузите содержимое RichLauncher.zip (app/, build.gradle.kts, settings.gradle.kts, gradle/ ...)"
+            ls -la
+            exit 1
+          fi
+          dir=$(dirname "$f")
+          echo "Проект: $dir"
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+
+      # Android SDK + лицензии. Недостающие платформы (compileSdk 36.1) Gradle докачает сам
+      - uses: android-actions/setup-android@v3
+
+      # В проекте нет gradlew, поэтому ставим Gradle сами (AGP 9.1.x требует 9.3.1+)
+      - uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: 9.3.1
+
+      # debug.keystore в .gitignore, а build.gradle.kts на него ссылается — создаём
+      - name: Create debug keystore
+        working-directory: ${{ steps.proj.outputs.dir }}
+        run: |
+          keytool -genkeypair -keystore debug.keystore \
+            -storepass android -keypass android -alias androiddebugkey \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+
+      - name: Build debug APK
+        working-directory: ${{ steps.proj.outputs.dir }}
+        shell: bash
+        run: |
+          set -o pipefail
+          gradle :app:assembleDebug --no-daemon --stacktrace 2>&1 | tee build.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            # Выводим причину ошибки на главную страницу запуска (Annotations / Summary)
+            msg=$(grep -E -m1 -A12 "What went wrong" build.log || tail -n 25 build.log)
+            { echo '### Ошибка сборки'; echo '```'; echo "$msg"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            msg=${msg//'%'/'%25'}; msg=${msg//$'\r'/'%0D'}; msg=${msg//$'\n'/'%0A'}
+            echo "::error title=Gradle build failed::$msg"
+            exit "$status"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: RichLauncher-debug-apk
+          path: |
+            **/build/outputs/apk/debug/*.apk
+            **/build.log
+          if-no-files-found: warn
